@@ -74,47 +74,58 @@ function logRejection(
   );
 }
 
-Deno.serve(async (request) => {
-  const contentLength = Number(request.headers.get("content-length") || 0);
-  if (request.method !== "POST") {
-    logRejection("unsupported_method", contentLength);
-    return reply(405, { error: "Method not allowed." });
+function errorDetails(error: unknown) {
+  if (error && typeof error === "object") {
+    const value = error as { message?: unknown; code?: unknown };
+    return {
+      message: typeof value.message === "string" ? value.message : String(error),
+      code: typeof value.code === "string" || typeof value.code === "number"
+        ? value.code
+        : null,
+    };
   }
-  if (contentLength > maxBodyBytes) {
-    logRejection("body_too_large", contentLength);
-    return reply(413, { error: "Request too large." });
-  }
+  return { message: String(error), code: null };
+}
 
-  let bodyLength = contentLength;
-  let body: WebhookBody;
+Deno.serve(async (request) => {
+  let step = "request_validation";
+  let bodyLength = Number(request.headers.get("content-length") || 0);
+  let body: WebhookBody | undefined;
   try {
+    if (request.method !== "POST") {
+      logRejection("unsupported_method", bodyLength);
+      return reply(405, { error: "Method not allowed." });
+    }
+    if (bodyLength > maxBodyBytes) {
+      logRejection("body_too_large", bodyLength);
+      return reply(413, { error: "Request too large." });
+    }
+
+    step = "body_parse";
     body = await readLimitedBody(request, (length) => {
       bodyLength = length;
     });
-  } catch {
-    logRejection("invalid_body", bodyLength);
-    return reply(400, { error: "Invalid webhook body." });
-  }
-  const checksumKey = Deno.env.get("PAYOS_CHECKSUM_KEY");
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!checksumKey || !supabaseUrl || !serviceKey) {
-    logRejection("missing_secret", bodyLength, body);
-    return reply(503, { error: "Webhook is not configured." });
-  }
 
-  if (
-    !body.data ||
-    typeof body.data !== "object" ||
-    Array.isArray(body.data) ||
-    typeof body.signature !== "string"
-  ) {
-    logRejection("bad_fields", bodyLength, body);
-    return reply(400, { error: "Invalid webhook fields." });
-  }
+    step = "configuration";
+    const checksumKey = Deno.env.get("PAYOS_CHECKSUM_KEY");
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!checksumKey || !supabaseUrl || !serviceKey) {
+      logRejection("missing_secret", bodyLength, body);
+      return reply(503, { error: "Webhook is not configured." });
+    }
 
-  let step = "signature_verification";
-  try {
+    if (
+      !body.data ||
+      typeof body.data !== "object" ||
+      Array.isArray(body.data) ||
+      typeof body.signature !== "string"
+    ) {
+      logRejection("bad_fields", bodyLength, body);
+      return reply(400, { error: "Invalid webhook fields." });
+    }
+
+    step = "signature_verification";
     const expected = await createPayOSWebhookSignature(body.data, checksumKey);
     if (!timingSafeHexEqual(body.signature, expected)) {
       logRejection("signature_mismatch", bodyLength, body);
@@ -133,11 +144,14 @@ Deno.serve(async (request) => {
       logRejection("bad_fields", bodyLength, body);
       return reply(400, { error: "Invalid webhook fields." });
     }
-    step = "payment_recording";
+
+    step = "supabase_client";
     const service = createClient(supabaseUrl, serviceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
     const success = body.success === true && body.data.code === "00";
+
+    step = "activate_subscription_rpc";
     const { data: subscription, error: subscriptionError } = await service.rpc(
       "activate_subscription",
       {
@@ -147,11 +161,19 @@ Deno.serve(async (request) => {
       },
     );
     if (subscriptionError) {
+      console.error(JSON.stringify({
+        event: "payos_webhook_error",
+        step,
+        message: subscriptionError.message,
+        code: subscriptionError.code ?? null,
+      }));
       return reply(500, { error: "Could not record subscription payment." });
     }
     if (subscription?.result !== "UNKNOWN_ORDER") {
       return reply(200, { code: "00", desc: "success" });
     }
+
+    step = "process_payos_payment_rpc";
     const { error } = await service.rpc("process_payos_payment", {
       p_event_id: `${body.data.orderCode}:${body.data.reference}`,
       p_order_code: body.data.orderCode,
@@ -164,14 +186,28 @@ Deno.serve(async (request) => {
       },
       p_success: success,
     });
-    if (error) return reply(500, { error: "Could not record payment event." });
+    if (error) {
+      console.error(JSON.stringify({
+        event: "payos_webhook_error",
+        step,
+        message: error.message,
+        code: error.code ?? null,
+      }));
+      return reply(500, { error: "Could not record payment event." });
+    }
     return reply(200, { code: "00", desc: "success" });
-  } catch {
-    logRejection(
-      step === "signature_verification" ? "signature_error" : "recording_error",
-      bodyLength,
-      body,
-    );
+  } catch (error) {
+    const details = errorDetails(error);
+    console.error(JSON.stringify({
+      event: "payos_webhook_error",
+      step,
+      message: details.message,
+      code: details.code,
+    }));
+    if (step === "body_parse") {
+      logRejection("invalid_body", bodyLength);
+      return reply(400, { error: "Invalid webhook body." });
+    }
     return reply(500, { error: "Could not verify or record webhook." });
   }
 });
