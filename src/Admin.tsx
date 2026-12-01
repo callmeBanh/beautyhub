@@ -46,21 +46,11 @@ export function Admin() {
     [audit, setAudit] = useState<
       { id: string; action: string; detail: string; created_at: string }[]
     >([]),
-    [paymentEvents, setPaymentEvents] = useState<
-      {
-        id: string;
-        booking_id: string | null;
-        amount: number;
-        result: string;
-        duplicate_count: number;
-        created_at: string;
-      }[]
-    >([]),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [resolve, setResolve] = useState<Support | null>(null);
   async function load() {
-    const [b, t, u, a, payment] = await Promise.all([
+    const [b, t, u, a] = await Promise.all([
       client()
         .from("bookings")
         .select("*")
@@ -77,19 +67,13 @@ export function Admin() {
         .select("*")
         .order("created_at", { ascending: false })
         .limit(100),
-      client()
-        .from("payment_events")
-        .select("id,booking_id,amount,result,duplicate_count,created_at")
-        .order("created_at", { ascending: false })
-        .limit(100),
     ]);
-    const e = b.error || t.error || u.error || a.error || payment.error;
+    const e = b.error || t.error || u.error || a.error;
     if (e) throw e;
     setBookings(b.data || []);
     setTickets(t.data || []);
     setUsers(u.data || []);
     setAudit(a.data || []);
-    setPaymentEvents(payment.data || []);
     setMetrics(await rpc("admin_metrics"));
   }
   useEffect(() => {
@@ -276,34 +260,6 @@ export function Admin() {
                 <p className="muted">Không có cọc cần hòa giải.</p>
               )}
             </section>
-            <details className="panel">
-              <summary>Lịch sử payOS (không còn dùng cho cọc)</summary>
-              {paymentEvents.length ? (
-                paymentEvents.map((event) => (
-                  <div className="list-row" key={event.id}>
-                    <div>
-                      <span className="eyebrow">
-                        {event.result}
-                        {event.duplicate_count > 0 &&
-                          ` · Trùng ${event.duplicate_count} lần`}
-                      </span>
-                      <p>
-                        {money(event.amount)} · {dateTime(event.created_at)}
-                      </p>
-                      {event.booking_id ? (
-                        <Link to={`/bookings/${event.booking_id}`}>
-                          Xem booking →
-                        </Link>
-                      ) : (
-                        <small>Không tìm thấy booking tương ứng.</small>
-                      )}
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <p className="muted">Chưa có sự kiện payOS.</p>
-              )}
-            </details>
             <section className="panel">
               <h2>Yêu cầu hỗ trợ / đổi lịch / hủy</h2>
               {tickets
