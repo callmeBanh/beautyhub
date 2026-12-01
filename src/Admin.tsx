@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { AdminSubscriptions } from "./AdminSubscriptions";
+import { AdminSubscriptionOrders } from "./AdminSubscriptionOrders";
 import {
   ArrowRight,
   BadgeCheck,
@@ -101,6 +102,7 @@ export function Admin() {
     ["bookings", "Tất cả booking", Wallet],
     ["users", "Người dùng", Users],
     ["subscriptions", "Gói Creator", BadgeCheck],
+    ["subscriptionPayments", "Lịch sử thanh toán", Wallet],
     ["audit", "Lịch sử thao tác", FileText],
     ["settings", "Cấu hình mở beta", Settings],
   ] as const;
@@ -543,6 +545,7 @@ export function Admin() {
           </section>
         )}
         {tab === "subscriptions" && <AdminSubscriptions providers={providers} />}
+        {tab === "subscriptionPayments" && <AdminSubscriptionOrders providers={providers} />}
         {tab === "audit" && (
           <section className="panel">
             <h2>100 thao tác gần nhất</h2>
